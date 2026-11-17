@@ -1,0 +1,17 @@
+/target
+.DS_Store
+*.log
+.env
+.env.*
+!.env.example
+
+# Media never belongs in the repository
+*.mp3
+*.wav
+*.flac
+*.m4a
+*.opus
+*.mp4
+*.mkv
+*.webm
+*.zip
