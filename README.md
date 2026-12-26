@@ -123,4 +123,4 @@ Measured on an M5 Pro, 1080p H.264 source, 10 s segment:
 redistribute it; do not use it to ship a product that competes with this software
 or with a product the licensor provides using it.
 
-Required Notice: Copyright 2026 cha0skvlt (https://github.com/cha0skvlt)
+Required Notice: Copyright 2026 Eugene Grossbart (https://github.com/egrossbart)
