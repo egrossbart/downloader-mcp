@@ -15,12 +15,13 @@ use rmcp::{
 use downloader_mcp::config::Config;
 use downloader_mcp::domain::report::Failure;
 use downloader_mcp::domain::spec::{Format, Quality};
-use downloader_mcp::infra::paths::{ensure_dir, sweep_tmp};
 use downloader_mcp::tools::MediaContext;
 use downloader_mcp::tools::{concat, convert, fetch, health, normalize, probe, trim};
 
 #[derive(schemars::JsonSchema, serde::Deserialize)]
 struct FetchArgs {
+    /// Absolute folder the finished file goes into. Created when missing.
+    dest: String,
     /// Source URL.
     url: String,
     /// Target container: mp3, wav, flac, m4a, opus, mp4, mkv, webm.
@@ -50,6 +51,8 @@ struct ProbeArgs {
 
 #[derive(schemars::JsonSchema, serde::Deserialize)]
 struct TrimArgs {
+    /// Absolute folder the cut file goes into. Created when missing.
+    dest: String,
     /// Local file to cut.
     path: String,
     /// Segment start: SS, MM:SS, HH:MM:SS or HH:MM:SS.mmm.
@@ -65,6 +68,8 @@ struct TrimArgs {
 
 #[derive(schemars::JsonSchema, serde::Deserialize)]
 struct ConvertArgs {
+    /// Absolute folder the converted file goes into. Created when missing.
+    dest: String,
     /// Local file to convert.
     path: String,
     /// Target container: mp3, wav, flac, m4a, opus, mp4, mkv, webm.
@@ -82,6 +87,8 @@ struct ConvertArgs {
 
 #[derive(schemars::JsonSchema, serde::Deserialize)]
 struct ExtractAudioArgs {
+    /// Absolute folder the audio file goes into. Created when missing.
+    dest: String,
     /// Local video file.
     path: String,
     /// Target audio container: mp3, wav, flac, m4a, opus.
@@ -93,6 +100,8 @@ struct ExtractAudioArgs {
 
 #[derive(schemars::JsonSchema, serde::Deserialize)]
 struct ConcatArgs {
+    /// Absolute folder the joined file goes into. Created when missing.
+    dest: String,
     /// Files to join, in order.
     paths: Vec<String>,
     /// Target audio container: mp3, wav, flac, m4a, opus.
@@ -104,6 +113,8 @@ struct ConcatArgs {
 
 #[derive(schemars::JsonSchema, serde::Deserialize)]
 struct NormalizeArgs {
+    /// Absolute folder the normalized file goes into. Created when missing.
+    dest: String,
     /// Local file to normalize.
     path: String,
     /// Target loudness in LUFS.
@@ -202,6 +213,7 @@ impl MediaServer {
 
         let result = fetch::fetch(
             &ctx,
+            &args.dest,
             &args.url,
             format,
             quality,
@@ -254,6 +266,7 @@ impl MediaServer {
         let work = move || {
             trim::trim(
                 &ctx,
+                &args.dest,
                 &args.path,
                 args.start.as_deref(),
                 args.end.as_deref(),
@@ -282,6 +295,7 @@ impl MediaServer {
         let work = move || {
             convert::convert(
                 &ctx,
+                &args.dest,
                 &args.path,
                 format,
                 args.bitrate,
@@ -308,7 +322,7 @@ impl MediaServer {
         let ctx = self.ctx.clone();
         let timeout =
             downloader_mcp::tools::timeout_for_paths(&ctx, std::slice::from_ref(&args.path)).await;
-        let work = move || convert::extract_audio(&ctx, &args.path, format, args.bitrate);
+        let work = move || convert::extract_audio(&ctx, &args.dest, &args.path, format, args.bitrate);
         match self.blocking(timeout, work).await {
             Ok(report) => json(&report),
             Err(failure) => Ok(failure),
@@ -327,7 +341,7 @@ impl MediaServer {
         let format = parse_format(&args.format)?;
         let ctx = self.ctx.clone();
         let timeout = downloader_mcp::tools::timeout_for_paths(&ctx, &args.paths).await;
-        let work = move || concat::concat(&ctx, &args.paths, format, args.crossfade_ms);
+        let work = move || concat::concat(&ctx, &args.dest, &args.paths, format, args.crossfade_ms);
         match self.blocking(timeout, work).await {
             Ok(report) => json(&report),
             Err(failure) => Ok(failure),
@@ -349,6 +363,7 @@ impl MediaServer {
         let work = move || {
             normalize::normalize(
                 &ctx,
+                &args.dest,
                 &args.path,
                 args.target_lufs,
                 args.true_peak,
@@ -362,7 +377,7 @@ impl MediaServer {
     }
 
     #[tool(
-        description = "Preflight, offline: media root and its writability, the linked FFmpeg version, the encoders this build provides, the yt-dlp version and its age, and the cookie source. No network calls."
+        description = "Preflight, offline: the linked FFmpeg version, the encoders this build provides, the yt-dlp version and its age, and the cookie source. No network calls."
     )]
     async fn media_health(&self) -> Result<CallToolResult, McpError> {
         let report = health::health(&self.ctx);
@@ -395,15 +410,9 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     tracing::info!(
-        root = %config.root.display(),
         concurrency = config.max_concurrent,
         "downloader-mcp starting"
     );
-
-    ensure_dir(&config.root)?;
-    let tmp = config.tmp_dir();
-    ensure_dir(&tmp)?;
-    sweep_tmp(&tmp);
 
     let server = MediaServer::new(MediaContext::new(config));
     let running = server.serve(rmcp::transport::stdio()).await?;

@@ -14,7 +14,7 @@ use std::time::Duration;
 use tokio::sync::Semaphore;
 
 use crate::config::Config;
-use crate::infra::paths::confine_input;
+use crate::infra::paths::resolve_input;
 
 /// Budget for a job: the configured floor, or twice the media duration plus a minute.
 pub fn scaled_timeout(config_s: u64, duration_s: f64) -> Duration {
@@ -24,11 +24,11 @@ pub fn scaled_timeout(config_s: u64, duration_s: f64) -> Duration {
 /// Same, from the local inputs' durations (summed; unreadable files count as zero,
 /// the job itself reports the real error).
 pub async fn timeout_for_paths(ctx: &MediaContext, paths: &[String]) -> Duration {
-    let (root, paths) = (ctx.root().to_path_buf(), paths.to_vec());
+    let paths = paths.to_vec();
     let total = tokio::task::spawn_blocking(move || {
         paths
             .iter()
-            .filter_map(|p| confine_input(p, &root).ok())
+            .filter_map(|p| resolve_input(p).ok())
             .filter_map(|p| crate::infra::probe::probe_file(&p).ok())
             .map(|r| r.duration_s)
             .sum::<f64>()
@@ -52,10 +52,6 @@ impl MediaContext {
             config: Arc::new(config),
             permits,
         }
-    }
-
-    pub fn root(&self) -> &std::path::Path {
-        &self.config.root
     }
 }
 

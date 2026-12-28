@@ -9,7 +9,7 @@ use anyhow::{Context as _, Result, bail};
 use crate::domain::report::MediaReport;
 use crate::domain::spec::{Format, Quality};
 use crate::domain::time::TimeRange;
-use crate::infra::paths::{ensure_dir, reserve_output, sanitize_name, with_suffix};
+use crate::infra::paths::{ensure_dir, job_tmp, reserve_output, resolve_dest, sweep_tmp, sanitize_name, with_suffix};
 use crate::infra::probe;
 use crate::infra::transcode;
 use crate::infra::ytdlp::YtDlp;
@@ -56,6 +56,7 @@ where
 
 pub async fn fetch(
     ctx: &MediaContext,
+    dest: &str,
     url: &str,
     format: Format,
     quality: Quality,
@@ -64,6 +65,7 @@ pub async fn fetch(
     name: Option<&str>,
 ) -> Result<MediaReport> {
     let range = TimeRange::parse(start, end)?;
+    let dest = resolve_dest(Path::new(dest))?;
 
     let tool = YtDlp::resolve(&ctx.config)?;
     let _permit = ctx
@@ -72,8 +74,9 @@ pub async fn fetch(
         .await
         .context("server is shutting down")?;
 
-    let tmp = ctx.config.tmp_dir();
+    let tmp = job_tmp(&dest);
     ensure_dir(&tmp)?;
+    sweep_tmp(&tmp);
     let job = JobDir::create(&tmp)?;
 
     let fetch_timeout = Duration::from_secs(ctx.config.fetch_timeout_s);
@@ -127,7 +130,7 @@ pub async fn fetch(
         stem
     };
 
-    let target = reserve_output(ctx.root(), &stem, format.extension())?;
+    let target = reserve_output(&dest, &stem, format.extension())?;
 
     let out = target.clone();
     let scratch = job.0.clone();

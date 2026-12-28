@@ -1,90 +1,89 @@
-//! Path discipline. Every write is confined to `MEDIA_ROOT`.
+//! Path discipline. The destination directory is chosen by the caller, per job.
 
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, bail};
 
-/// Resolve `path` under `root` and refuse anything that escapes it.
+/// Resolve the destination directory for one job and create it when missing.
 ///
-/// Relative paths are joined to the root. `..` components are rejected outright.
-/// When the parent directory exists it is canonicalized first, so a symlink
-/// pointing outside the root is caught.
-pub fn confine_output(path: &Path, root: &Path) -> anyhow::Result<PathBuf> {
-    let root = root
-        .canonicalize()
-        .with_context(|| format!("media root {} is not accessible", root.display()))?;
+/// The caller names it; nothing is assumed or defaulted. The scratch directory
+/// (`.tmp`) lives inside it, so a job never writes outside the chosen folder.
+pub fn resolve_dest(dest: &Path) -> anyhow::Result<PathBuf> {
+    let dest = if dest.is_absolute() {
+        dest.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .context("cannot read the working directory")?
+            .join(dest)
+    };
 
+    if dest
+        .components()
+        .any(|component| matches!(component, Component::ParentDir))
+    {
+        bail!("destination must not contain `..`: {}", dest.display());
+    }
+
+    ensure_dir(&dest)?;
+    dest.canonicalize()
+        .with_context(|| format!("cannot resolve destination {}", dest.display()))
+}
+
+/// Scratch workspace of one job: `dest/.tmp`.
+pub fn job_tmp(dest: &Path) -> PathBuf {
+    dest.join(".tmp")
+}
+
+/// Resolve an output file name under `dest`.
+///
+/// A bare file name is the normal case. An absolute path is accepted only when
+/// it stays inside `dest`, so a job cannot scatter files over the disk.
+pub fn confine_output(path: &Path, dest: &Path) -> anyhow::Result<PathBuf> {
     let candidate = if path.is_absolute() {
         path.to_path_buf()
     } else {
-        root.join(path)
+        dest.join(path)
     };
 
     if candidate
         .components()
         .any(|component| matches!(component, Component::ParentDir))
     {
-        bail!("path escapes the media root: {}", candidate.display());
+        bail!("output path must not contain `..`: {}", candidate.display());
     }
 
     let file_name = candidate
         .file_name()
         .with_context(|| format!("path has no file name: {}", candidate.display()))?;
 
-    let parent = candidate.parent().unwrap_or(&root);
-
-    // Canonicalize the deepest existing ancestor, then re-attach the missing tail,
-    // so a symlink anywhere on the way is resolved before the root check.
-    let mut existing = parent.to_path_buf();
-    let mut tail = Vec::new();
-    while std::fs::symlink_metadata(&existing).is_err() {
-        match existing.file_name() {
-            Some(name) => tail.push(name.to_owned()),
-            None => break,
+    if path.is_absolute() {
+        let parent = candidate.parent().unwrap_or(dest);
+        if parent != dest && !parent.starts_with(dest) {
+            bail!(
+                "output {} is outside the destination {}",
+                path.display(),
+                dest.display()
+            );
         }
-        if !existing.pop() {
-            break;
-        }
-    }
-    let mut resolved = existing
-        .canonicalize()
-        .with_context(|| format!("cannot resolve {}", existing.display()))?;
-    for part in tail.iter().rev() {
-        resolved.push(part);
-    }
-    resolved.push(file_name);
-
-    if !resolved.starts_with(&root) {
-        bail!(
-            "path escapes the media root: {} is outside {}",
-            resolved.display(),
-            root.display()
-        );
+        return Ok(dest.join(file_name));
     }
 
-    Ok(resolved)
+    Ok(dest.join(file_name))
 }
 
-/// Resolve an input file and require it to live under `root` (symlinks resolved).
-pub fn confine_input(path: &str, root: &Path) -> anyhow::Result<PathBuf> {
-    let root = root
-        .canonicalize()
-        .with_context(|| format!("media root {} is not accessible", root.display()))?;
+/// Resolve an input file. Absolute or relative to the working directory.
+pub fn resolve_input(path: &str) -> anyhow::Result<PathBuf> {
     let raw = Path::new(path);
     let candidate = if raw.is_absolute() {
         raw.to_path_buf()
     } else {
-        root.join(raw)
+        std::env::current_dir()
+            .context("cannot read the working directory")?
+            .join(raw)
     };
     let resolved = candidate
         .canonicalize()
         .with_context(|| format!("no such file: {path}"))?;
-    if !resolved.starts_with(&root) {
-        bail!("input is outside the media root: {path}");
-    }
-    if resolved.starts_with(root.join(".tmp")) {
-        bail!("input is inside the scratch directory: {path}");
-    }
     if !resolved.is_file() {
         bail!("not a regular file: {path}");
     }
@@ -100,11 +99,11 @@ pub fn with_suffix(stem: &str, suffix: &str) -> String {
     }
 }
 
-/// Reserve a unique output name under `root`; the placeholder is removed if the
-/// confinement check fails.
-pub fn reserve_output(root: &Path, stem: &str, extension: &str) -> anyhow::Result<PathBuf> {
-    let target = unique_name(root, stem, extension);
-    match confine_output(&target, root) {
+/// Reserve a unique output name under `dest`; the placeholder is removed if the
+/// name check fails.
+pub fn reserve_output(dest: &Path, stem: &str, extension: &str) -> anyhow::Result<PathBuf> {
+    let target = unique_name(dest, stem, extension);
+    match confine_output(&target, dest) {
         Ok(path) => Ok(path),
         Err(error) => {
             let _ = std::fs::remove_file(&target);
@@ -264,33 +263,44 @@ mod tests {
     }
 
     #[test]
+    fn dest_is_created_and_returned_canonical() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("nested/target");
+        let resolved = resolve_dest(&dest).unwrap();
+        assert!(resolved.is_dir());
+        assert_eq!(resolved, dest.canonicalize().unwrap());
+    }
+
+    #[test]
     fn confine_accepts_a_relative_name() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        let out = confine_output(Path::new("song.mp3"), root).unwrap();
-        assert_eq!(out, root.canonicalize().unwrap().join("song.mp3"));
+        let dest = resolve_dest(dir.path()).unwrap();
+        let out = confine_output(Path::new("song.mp3"), &dest).unwrap();
+        assert_eq!(out, dest.join("song.mp3"));
     }
 
     #[test]
     fn confine_rejects_parent_traversal() {
         let dir = tempfile::tempdir().unwrap();
-        let err = confine_output(Path::new("../escape.mp3"), dir.path()).unwrap_err();
-        assert!(err.to_string().contains("escapes the media root"));
+        let dest = resolve_dest(dir.path()).unwrap();
+        let err = confine_output(Path::new("../escape.mp3"), &dest).unwrap_err();
+        assert!(err.to_string().contains("`..`"));
     }
 
     #[test]
-    fn confine_rejects_an_absolute_path_outside_the_root() {
+    fn confine_rejects_an_absolute_path_outside_the_dest() {
         let dir = tempfile::tempdir().unwrap();
-        let err = confine_output(Path::new("/etc/passwd"), dir.path()).unwrap_err();
-        assert!(err.to_string().contains("escapes the media root"));
+        let dest = resolve_dest(dir.path()).unwrap();
+        let err = confine_output(Path::new("/etc/passwd"), &dest).unwrap_err();
+        assert!(err.to_string().contains("outside the destination"));
     }
 
     #[test]
-    fn confine_accepts_an_absolute_path_inside_the_root() {
+    fn confine_accepts_an_absolute_path_inside_the_dest() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
-        let target = root.join("inside.mp3");
-        let out = confine_output(&target, &root).unwrap();
+        let dest = resolve_dest(dir.path()).unwrap();
+        let target = dest.join("inside.mp3");
+        let out = confine_output(&target, &dest).unwrap();
         assert_eq!(out, target);
     }
 
@@ -326,16 +336,14 @@ mod tests {
     }
 
     #[test]
-    fn confine_input_rejects_outside_and_symlink() {
-        let root = tempfile::tempdir().unwrap();
-        let outside = tempfile::tempdir().unwrap();
-        let secret = outside.path().join("s.mp3");
-        std::fs::write(&secret, b"x").unwrap();
-        assert!(confine_input(secret.to_str().unwrap(), root.path()).is_err());
-        std::os::unix::fs::symlink(&secret, root.path().join("l.mp3")).unwrap();
-        assert!(confine_input("l.mp3", root.path()).is_err());
-        std::fs::write(root.path().join("ok.mp3"), b"x").unwrap();
-        assert!(confine_input("ok.mp3", root.path()).is_ok());
+    fn resolve_input_rejects_missing_and_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("nope.mp3");
+        assert!(resolve_input(missing.to_str().unwrap()).is_err());
+        assert!(resolve_input(dir.path().to_str().unwrap()).is_err());
+        let ok = dir.path().join("ok.mp3");
+        std::fs::write(&ok, b"x").unwrap();
+        assert!(resolve_input(ok.to_str().unwrap()).is_ok());
     }
 
     #[test]
@@ -346,20 +354,9 @@ mod tests {
     }
 
     #[test]
-    fn confine_input_rejects_scratch_directory() {
-        let root = tempfile::tempdir().unwrap();
-        let tmp = root.path().join(".tmp");
-        std::fs::create_dir_all(&tmp).unwrap();
-        std::fs::write(tmp.join("x.mp3"), b"x").unwrap();
-        assert!(confine_input(".tmp/x.mp3", root.path()).is_err());
-    }
-
-    #[test]
-    fn confine_output_rejects_symlinked_missing_parent() {
-        let root = tempfile::tempdir().unwrap();
-        let outside = tempfile::tempdir().unwrap();
-        std::os::unix::fs::symlink(outside.path(), root.path().join("link")).unwrap();
-        let p = root.path().join("link/new/x.mp3");
-        assert!(confine_output(&p, root.path()).is_err());
+    fn job_tmp_lives_inside_dest() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = resolve_dest(dir.path()).unwrap();
+        assert_eq!(job_tmp(&dest), dest.join(".tmp"));
     }
 }

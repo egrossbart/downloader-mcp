@@ -68,8 +68,6 @@ pub struct Check {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct HealthReport {
     pub ok: bool,
-    pub media_root: String,
-    pub media_root_writable: bool,
     pub ffmpeg_version: String,
     pub ffmpeg_codecs: Vec<String>,
     pub ytdlp_version: Option<String>,

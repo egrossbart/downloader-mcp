@@ -51,13 +51,12 @@ FFmpeg 9 headers must be present (`brew install ffmpeg`). `yt-dlp` must be on
 
 ```jsonc
 "context_servers": {
-  "media": {
+  "downloader": {
     "enabled": true,
     "remote": false,
     "command": "/abs/path/to/downloader-mcp/target/release/downloader-mcp",
     "args": [],
     "env": {
-      "MEDIA_ROOT": "/Users/you/Media",
       "MEDIA_COOKIES_FROM_BROWSER": "chrome",
       "MEDIA_LOG": "info"
     },
@@ -66,14 +65,18 @@ FFmpeg 9 headers must be present (`brew install ffmpeg`). `yt-dlp` must be on
 }
 ```
 
-Tools appear as `mcp:media:<tool>`. The profile needs
+Tools appear as `mcp:downloader:<tool>`. The profile needs
 `enable_all_context_servers: true` (or the tool named in its preset) before it
 sees them.
+
+There is no output folder to configure: every job carries `dest`, the absolute
+folder the result goes into. It is created when missing, and the scratch
+workspace stays in `dest/.tmp`.
 
 ## The one call that matters
 
 ```jsonc
-{"url": "https://youtu.be/…", "format": "wav", "start": "03:00", "end": "05:00"}
+{"dest": "/Users/you/Videos", "url": "https://youtu.be/…", "format": "wav", "start": "03:00", "end": "05:00"}
 ```
 
 → one file, exactly 120.000 seconds, absolute path in the response.

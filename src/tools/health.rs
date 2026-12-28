@@ -22,30 +22,10 @@ pub fn health(ctx: &MediaContext) -> HealthReport {
     let started = std::time::Instant::now();
     let mut checks = Vec::new();
 
-    let root = ctx.root().to_path_buf();
-    let root_exists = root.is_dir();
     checks.push(Check {
-        name: "media_root.exists".to_string(),
-        status: if root_exists { "OK" } else { "FAIL" }.to_string(),
-        detail: root.display().to_string(),
-    });
-
-    let writable = if root_exists {
-        let probe_path = root.join(".write-probe");
-        let ok = std::fs::write(&probe_path, b"ok").is_ok();
-        let _ = std::fs::remove_file(&probe_path);
-        ok
-    } else {
-        false
-    };
-    checks.push(Check {
-        name: "media_root.writable".to_string(),
-        status: if writable { "OK" } else { "FAIL" }.to_string(),
-        detail: if writable {
-            "writes succeed".to_string()
-        } else {
-            "cannot write under the media root".to_string()
-        },
+        name: "dest.per_call".to_string(),
+        status: "OK".to_string(),
+        detail: "the output folder is passed as `dest` with every job".to_string(),
     });
 
     let ffmpeg_version = ffmpeg_version();
@@ -137,8 +117,6 @@ pub fn health(ctx: &MediaContext) -> HealthReport {
 
     HealthReport {
         ok,
-        media_root: root.display().to_string(),
-        media_root_writable: writable,
         ffmpeg_version,
         ffmpeg_codecs: available,
         ytdlp_version,

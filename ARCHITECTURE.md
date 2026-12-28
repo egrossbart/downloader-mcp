@@ -37,7 +37,7 @@ The second scenario:
 | P4 | **One call, one result** | A typical order resolves in a single tool call. Granular tools exist for composition. |
 | P5 | **Absolute paths always** | Every response carries an absolute path. Relative paths are a bug. |
 | P6 | **Errors name a checkable cause** | Every failure carries a `hint` pointing at something the operator can verify. |
-| P7 | **Writes stay under `MEDIA_ROOT`** | Every output path is confined to the media root before a byte is written. |
+| P7 | **The destination is named per call** | Every job carries `dest`; the server has no media root and no default folder. |
 
 ---
 
@@ -99,7 +99,7 @@ downloader-mcp/
 │   │   └── report.rs        MediaReport, ProbeReport, HealthReport
 │   ├── infra/
 │   │   ├── mod.rs
-│   │   ├── paths.rs         confine_input, confine_output, reserve_output
+│   │   ├── paths.rs         resolve_dest, confine_output, reserve_output, job_tmp
 │   │   ├── probe.rs         ffmpeg-next: metadata for a local file
 │   │   ├── transcode.rs     decode → resample → encode → mux; trim; audio join
 │   │   ├── video.rs         copy_segment, reencode_video, concat_video, deliver_video
@@ -181,14 +181,17 @@ pub struct MediaReport {
 
 | Tool | Purpose | Arguments | Returns |
 |---|---|---|---|
-| `media_fetch` | **primary.** URL → file, trimmed in one pass | `url`, `format`, `bitrate`, `lossless`, `start`, `end`, `name` | `MediaReport` |
+| `media_fetch` | **primary.** URL → file, trimmed in one pass | `dest`, `url`, `format`, `bitrate`, `lossless`, `start`, `end`, `name` | `MediaReport` |
 | `media_probe` | metadata for a URL or a file | `target` | `ProbeReport` |
-| `media_trim` | cut a segment from a local file | `path`, `start`, `end`, `mode` (`copy`\|`reencode`) | `MediaReport` |
-| `media_convert` | change container, codec, bitrate, rate, channels | `path`, `format`, `bitrate`, `samplerate`, `channels` | `MediaReport` |
-| `media_extract_audio` | video → audio | `path`, `format`, `bitrate` | `MediaReport` |
-| `media_concat` | join N files, audio or video | `paths[]`, `format`, `crossfade_ms` | `MediaReport` |
-| `media_normalize` | loudness to EBU R128 | `path`, `target_lufs`, `true_peak`, `format` | `MediaReport` |
+| `media_trim` | cut a segment from a local file | `dest`, `path`, `start`, `end`, `mode` (`copy`\|`reencode`) | `MediaReport` |
+| `media_convert` | change container, codec, bitrate, rate, channels | `dest`, `path`, `format`, `bitrate`, `samplerate`, `channels` | `MediaReport` |
+| `media_extract_audio` | video → audio | `dest`, `path`, `format`, `bitrate` | `MediaReport` |
+| `media_concat` | join N files, audio or video | `dest`, `paths[]`, `format`, `crossfade_ms` | `MediaReport` |
+| `media_normalize` | loudness to EBU R128 | `dest`, `path`, `target_lufs`, `true_peak`, `format` | `MediaReport` |
 | `media_health` | preflight, offline | — | `HealthReport` |
+
+`dest` is a required absolute folder for every tool that writes a file. It is
+created when missing, and the job's scratch workspace lives in `dest/.tmp`.
 
 `media_convert` honours `samplerate` and `channels` on audio targets: the
 resampler rebuilds the output layout, and a rate the target codec cannot carry
@@ -204,7 +207,7 @@ used.
 
 Sequence:
 
-1. `yt-dlp` with `--match-filter "!is_live & duration<=?MEDIA_MAX_DURATION_S"` → temp file in a per-job directory under `MEDIA_ROOT/.tmp/`. A source that is live or too long is refused before a byte of media moves.
+1. `yt-dlp` with `--match-filter "!is_live & duration<=?MEDIA_MAX_DURATION_S"` → temp file in a per-job directory under `dest/.tmp/`. A source that is live or too long is refused before a byte of media moves.
 2. `probe` the download → duration, streams.
 3. Cut the segment in the engine: `transcode_audio` for audio targets, `copy_segment` for video targets.
 4. `MediaReport`.
@@ -233,7 +236,7 @@ Success is one JSON object:
 ```json
 {
   "ok": true,
-  "path": "/Users/you/Media/Ennio Morricone - The Thing [meU2gAU7Xss].wav",
+  "path": "/Users/you/Videos/Ennio Morricone - The Thing [meU2gAU7Xss].wav",
   "duration_s": 120.0,
   "size_bytes": 21168044,
   "format": "wav",
@@ -263,9 +266,6 @@ Failure is the same shape, delivered inside an `isError` result so the model see
 `.env.example`:
 
 ```dotenv
-# Output root. Every write is confined here.
-MEDIA_ROOT=/path/to/your/media
-
 # Engines. Empty means: resolve from PATH.
 MEDIA_YTDLP=
 
@@ -287,20 +287,22 @@ Source priority: env > `.env` > `config.toml` > defaults. `.env` is read from th
 working directory; an MCP client that launches the binary from an unpredictable
 cwd should set the variables in its own server config instead.
 
+There is no output folder in the configuration: `dest` is passed with every job.
+
 ---
 
 ## 9. Safety and limits
 
 | Threat | Measure |
 |---|---|
-| Writes outside the root | `reserve_output` → `confine_output`: canonicalize the deepest existing ancestor, reject `..` and symlinks |
-| Reads outside the root | `confine_input`: canonicalize, require the root prefix, refuse the scratch directory |
+| Writes outside `dest` | `resolve_dest` creates the folder; `confine_output` rejects `..` and any absolute path outside it |
+| Reads of a missing or non-file target | `resolve_input`: canonicalize, require a regular file |
 | Injection through a filename | sanitize to `[A-Za-z0-9 ._()[]-]`, cap at 180 bytes, cut on a UTF-8 boundary |
 | Injection through a URL | `check_url`: http(s) only, no whitespace, `--` before the argument |
 | Oversized sources | `--match-filter "!is_live & duration<=?MEDIA_MAX_DURATION_S"` in `yt-dlp`, before the download |
 | Hung processes | `tokio::time::timeout` per stage, a cancel flag the engine polls, `kill_on_drop` on `yt-dlp` |
 | Parallel overload | `Semaphore(MEDIA_MAX_CONCURRENT)` around every job, including URL probes |
-| Disk litter | per-job `.tmp/` directory with a `Drop` guard, swept at startup |
+| Disk litter | per-job `.tmp/` directory inside `dest`, with a `Drop` guard, swept at job start |
 
 ---
 
@@ -344,7 +346,7 @@ The product is a local file transformer shipped as a single binary.
 
 - **Scope:** one URL or one local path in, one finished file out.
 - **Surface:** MCP over stdio, eight tools, JSON in and JSON out.
-- **Storage:** the local filesystem under `MEDIA_ROOT`.
+- **Storage:** the destination folder the caller names in `dest`.
 - **Extraction:** delegated to `yt-dlp`, the living implementation, behind one trait.
 - **Editing by timeline, effects and titles:** the domain of `avatar-media-mcp`.
 - **Delivery:** a file on disk, ready for the agent to link.
@@ -358,15 +360,14 @@ The product is a local file transformer shipped as a single binary.
 ```json
 {
   "context_servers": {
-    "media": {
+    "downloader": {
       "command": "/abs/path/to/downloader-mcp/target/release/downloader-mcp",
       "args": [],
       "env": {
-        "MEDIA_ROOT": "/Users/you/Media",
         "MEDIA_COOKIES_FROM_BROWSER": "chrome",
         "MEDIA_LOG": "info"
       },
-      "timeout": 1800
+      "timeout": 3600
     }
   }
 }

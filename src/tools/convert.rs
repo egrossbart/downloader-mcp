@@ -6,21 +6,23 @@ use anyhow::{Context as _, Result, bail};
 
 use crate::domain::report::MediaReport;
 use crate::domain::spec::{Format, Quality};
-use crate::infra::paths::{confine_input, reserve_output};
+use crate::infra::paths::{reserve_output, resolve_dest, resolve_input};
 use crate::infra::probe;
 use crate::infra::transcode;
 use crate::tools::MediaContext;
 use crate::tools::trim::source_format;
 
 pub fn convert(
-    ctx: &MediaContext,
+    _ctx: &MediaContext,
+    dest: &str,
     path: &str,
     format: Format,
     bitrate: Option<u32>,
     samplerate: Option<u32>,
     channels: Option<u32>,
 ) -> Result<MediaReport> {
-    let source_buf = confine_input(path, ctx.root())?;
+    let dest = resolve_dest(Path::new(dest))?;
+    let source_buf = resolve_input(path)?;
     let source = source_buf.as_path();
 
     let quality = match bitrate {
@@ -37,7 +39,7 @@ pub fn convert(
     let stem = stem_of(source);
 
     if format.is_audio() {
-        let target = reserve_output(ctx.root(), &stem, format.extension())?;
+        let target = reserve_output(&dest, &stem, format.extension())?;
         return transcode::transcode_audio_with(
             source, &target, format, quality, None, samplerate, channels,
         );
@@ -55,12 +57,13 @@ pub fn convert(
     if source_format == format {
         bail!("source is already {format:?}; nothing to remux");
     }
-    let target = reserve_output(ctx.root(), &stem, format.extension())?;
+    let target = reserve_output(&dest, &stem, format.extension())?;
     transcode::copy_segment(source, &target, format, None)
 }
 
 pub fn extract_audio(
-    ctx: &MediaContext,
+    _ctx: &MediaContext,
+    dest: &str,
     path: &str,
     format: Format,
     bitrate: Option<u32>,
@@ -72,7 +75,8 @@ pub fn extract_audio(
         );
     }
 
-    let source_buf = confine_input(path, ctx.root())?;
+    let dest = resolve_dest(Path::new(dest))?;
+    let source_buf = resolve_input(path)?;
     let source = source_buf.as_path();
 
     let quality = match bitrate {
@@ -81,7 +85,7 @@ pub fn extract_audio(
     };
 
     let stem = stem_of(source);
-    let target = reserve_output(ctx.root(), &stem, format.extension())?;
+    let target = reserve_output(&dest, &stem, format.extension())?;
 
     transcode::transcode_audio(source, &target, format, quality, None)
 }

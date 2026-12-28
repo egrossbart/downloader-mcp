@@ -3,13 +3,14 @@
 use anyhow::{Result, bail};
 
 use crate::domain::spec::{Format, Quality};
-use crate::infra::paths::{confine_input, reserve_output, with_suffix};
+use crate::infra::paths::{reserve_output, resolve_dest, resolve_input, with_suffix};
 use crate::infra::transcode::{self, NormalizeResult};
 use crate::tools::MediaContext;
 use crate::tools::trim::source_format;
 
 pub fn normalize(
-    ctx: &MediaContext,
+    _ctx: &MediaContext,
+    dest: &str,
     path: &str,
     target_lufs: Option<f64>,
     true_peak: Option<f64>,
@@ -24,7 +25,8 @@ pub fn normalize(
         bail!("true_peak must be between -20 and 0 dBTP");
     }
 
-    let source = confine_input(path, ctx.root())?;
+    let dest = resolve_dest(std::path::Path::new(dest))?;
+    let source = resolve_input(path)?;
     let probed = crate::infra::probe::probe_file(&source)?;
     if probed.streams.iter().any(|stream| stream.kind == "video") {
         bail!(
@@ -45,7 +47,7 @@ pub fn normalize(
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| "media".to_string());
-    let target_path = reserve_output(ctx.root(), &with_suffix(&stem, "-norm"), format.extension())?;
+    let target_path = reserve_output(&dest, &with_suffix(&stem, "-norm"), format.extension())?;
     transcode::normalize_audio(
         &source,
         &target_path,

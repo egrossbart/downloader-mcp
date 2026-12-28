@@ -8,19 +8,21 @@ use anyhow::{Context as _, Result, bail};
 use crate::domain::report::{MediaReport, Mode};
 use crate::domain::spec::Format;
 use crate::domain::time::TimeRange;
-use crate::infra::paths::{confine_input, reserve_output, with_suffix};
+use crate::infra::paths::{job_tmp, reserve_output, resolve_dest, resolve_input, with_suffix};
 use crate::infra::probe;
 use crate::infra::transcode;
 use crate::tools::MediaContext;
 
 pub fn trim(
-    ctx: &MediaContext,
+    _ctx: &MediaContext,
+    dest: &str,
     path: &str,
     start: Option<&str>,
     end: Option<&str>,
     mode: Option<&str>,
 ) -> Result<MediaReport> {
-    let source_buf = confine_input(path, ctx.root())?;
+    let dest = resolve_dest(Path::new(dest))?;
+    let source_buf = resolve_input(path)?;
     let source = source_buf.as_path();
 
     let range = TimeRange::parse(start, end)?;
@@ -55,12 +57,12 @@ pub fn trim(
         .file_stem()
         .map(|stem| stem.to_string_lossy().to_string())
         .unwrap_or_else(|| "media".to_string());
-    let target = reserve_output(ctx.root(), &with_suffix(&stem, "-cut"), format.extension())?;
+    let target = reserve_output(&dest, &with_suffix(&stem, "-cut"), format.extension())?;
 
     let report = if use_copy {
         transcode::copy_segment(source, &target, format, range)?
     } else if has_video {
-        let scratch = ctx.config.tmp_dir();
+        let scratch = job_tmp(&dest);
         crate::infra::paths::ensure_dir(&scratch)?;
         crate::infra::video::reencode_av(source, &target, format, None, range, &scratch)?
     } else {

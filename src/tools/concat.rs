@@ -4,12 +4,13 @@ use anyhow::{Context as _, Result, bail};
 
 use crate::domain::report::MediaReport;
 use crate::domain::spec::{Format, Quality};
-use crate::infra::paths::{confine_input, reserve_output};
+use crate::infra::paths::{job_tmp, reserve_output, resolve_dest, resolve_input};
 use crate::infra::transcode;
 use crate::tools::MediaContext;
 
 pub fn concat(
-    ctx: &MediaContext,
+    _ctx: &MediaContext,
+    dest: &str,
     paths: &[String],
     format: Format,
     crossfade_ms: Option<u32>,
@@ -20,7 +21,7 @@ pub fn concat(
 
     let mut inputs = Vec::with_capacity(paths.len());
     for path in paths {
-        inputs.push(confine_input(path, ctx.root())?);
+        inputs.push(resolve_input(path)?);
     }
 
     let crossfade = crossfade_ms.unwrap_or(0);
@@ -39,11 +40,12 @@ pub fn concat(
         }
     }
 
-    let target = reserve_output(ctx.root(), "joined", format.extension())?;
+    let dest = resolve_dest(std::path::Path::new(dest))?;
+    let target = reserve_output(&dest, "joined", format.extension())?;
     if format.is_audio() {
         transcode::concat_audio(&inputs, &target, format, Quality::Best, crossfade)
     } else {
-        let scratch = ctx.config.tmp_dir();
+        let scratch = job_tmp(&dest);
         crate::infra::paths::ensure_dir(&scratch)?;
         crate::infra::video::concat_video(&inputs, &target, format, None, &scratch)
     }

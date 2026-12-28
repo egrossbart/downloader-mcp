@@ -8,18 +8,8 @@ use figment::{
 };
 use serde::{Deserialize, Serialize};
 
-/// Default output root: `$HOME/Media`, or `./media` when `HOME` is unset.
-pub fn default_root() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .map(|home| home.join("Media"))
-        .unwrap_or_else(|| PathBuf::from("media"))
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
-    /// Output root. Every write is confined here.
-    pub root: PathBuf,
     /// Path to the `yt-dlp` binary. Empty means: resolve from PATH.
     pub ytdlp: Option<PathBuf>,
     /// Path to the `ffmpeg` binary, used for the version probe only.
@@ -43,7 +33,6 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            root: default_root(),
             ytdlp: None,
             ffmpeg: None,
             cookies_from_browser: "chrome".to_string(),
@@ -96,11 +85,6 @@ impl Config {
             self.transcode_timeout_s = 3600;
         }
     }
-
-    /// Temporary workspace, swept at startup.
-    pub fn tmp_dir(&self) -> PathBuf {
-        self.root.join(".tmp")
-    }
 }
 
 #[cfg(test)]
@@ -110,10 +94,9 @@ mod tests {
     #[test]
     fn defaults_are_sane() {
         let config = Config::default();
-        assert_eq!(config.root, default_root());
         assert_eq!(config.cookies_from_browser, "chrome");
         assert_eq!(config.max_concurrent, 2);
-        assert_eq!(config.tmp_dir(), default_root().join(".tmp"));
+        assert_eq!(config.max_duration_s, 7200);
     }
 
     #[test]
